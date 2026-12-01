@@ -67,7 +67,8 @@ const SECURITY_HEADERS = {
   'Cross-Origin-Resource-Policy': 'same-origin',
 };
 // Files the login page needs before you're logged in. Everything else (the app and all data) needs a session.
-const LOGIN_FILES = new Set(['/login.html', '/login.js', '/styles.css', '/icon.svg', '/theme.js']);
+const LOGIN_FILES = new Set(['/login.html', '/login.js', '/styles.css', '/theme.js',
+  '/favicon-32.png', '/apple-touch-icon.png', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest']); // icons: phones fetch them without the login cookie
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /**
@@ -91,7 +92,7 @@ function rejectForeign(req, url) {
   } else if (origin === 'null' && req.method !== 'GET' && req.method !== 'HEAD') return 'Cross-site requests are not allowed';
   return null;
 }
-const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon', '.png': 'image/png' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const PENDING = ['queued', 'categorizing', 'working'];
 const MAX_TITLE = 500;
 const MAX_NOTES = 4000;
