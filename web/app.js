@@ -2,15 +2,6 @@
   'use strict';
 
   const PENDING = ['queued', 'categorizing', 'working'];
-  const EXAMPLES = [
-    'Write a thank-you note to my neighbor for watering my plants',
-    'Email my landlord about the broken heater',
-    'Walk the dog',
-    'Plan a 3-day beginner workout routine',
-    'Book a dentist appointment for next week',
-    'Water the plants',
-    'Make a packing list for a weekend camping trip',
-  ];
   const INFO = '<svg class="info" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="7.8" r="1.2" fill="currentColor"/><path d="M12 11v6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
 
   const $ = (s, el = document) => el.querySelector(s);
@@ -175,7 +166,6 @@
     $('#toggleDone').textContent = state.showDone ? 'Hide' : 'Show';
     const adding = !!$('#newList').children.length;
     $('#empty').hidden = !state.loaded || open.length > 0 || adding || (state.showDone && done.length > 0);
-    $('#sampleBtn').hidden = all.length > 0;
     renderSheet();
   }
 
@@ -667,7 +657,12 @@
     input.focus();
   }
   $('#newBtn').addEventListener('click', startNew);
-  $('#tapArea').addEventListener('click', startNew);
+  // Tapping any blank part of the page (the heading area, the empty "No To-Dos" space, below the list)
+  // starts a new to-do, like Reminders. Rows, buttons and the Completed bar keep their own behaviour.
+  $('#main').addEventListener('click', (e) => {
+    if (e.target.closest('button, a, input, textarea, .row, .completed-bar')) return;
+    startNew();
+  });
 
   // ---------------------------------------------------------------- list interactions
   let suppressClick = false;
@@ -855,21 +850,36 @@
       render();
     } catch (e) { toast(e.message, { error: true }); }
   });
-  $('#sampleBtn').addEventListener('click', () => addTasks(EXAMPLES));
 
   // ---------------------------------------------------------------- live updates
   async function loadAll() {
     const { tasks, status } = await api('GET', '/api/tasks');
-    state.tasks = new Map(tasks.map((t) => [t.id, t]));
+    if (!state.loaded) state.tasks = new Map(tasks.map((t) => [t.id, t]));
+    else { // refresh: keep newer local copies, drop ones deleted elsewhere
+      const ids = new Set(tasks.map((t) => t.id));
+      for (const id of [...state.tasks.keys()]) if (!ids.has(id)) state.tasks.delete(id);
+      for (const t of tasks) upsert(t);
+    }
     setStatus(status);
     state.loaded = true;
     render();
+    return status;
   }
-  let connectedOnce = false;
-  const es = new EventSource('/api/events');
-  es.addEventListener('hello', (e) => { setStatus(JSON.parse(e.data)); if (connectedOnce) loadAll().catch(() => {}); connectedOnce = true; });
-  es.addEventListener('task', (e) => { upsert(JSON.parse(e.data)); render(); });
-  es.addEventListener('removed', (e) => { state.tasks.delete(JSON.parse(e.data).id); render(); });
+  // On your computer the server pushes changes instantly. Hosted (Vercel) there's no always-on server,
+  // so the page checks every few seconds while it's open; the work itself carries on without it.
+  function liveUpdates(status) {
+    if (status?.hosted) {
+      const tick = () => { if (document.visibilityState === 'visible') loadAll().catch(() => {}); };
+      setInterval(tick, 4000);
+      document.addEventListener('visibilitychange', tick);
+      return;
+    }
+    let connectedOnce = false;
+    const es = new EventSource('/api/events');
+    es.addEventListener('hello', (e) => { setStatus(JSON.parse(e.data)); if (connectedOnce) loadAll().catch(() => {}); connectedOnce = true; });
+    es.addEventListener('task', (e) => { upsert(JSON.parse(e.data)); render(); });
+    es.addEventListener('removed', (e) => { state.tasks.delete(JSON.parse(e.data).id); render(); });
+  }
 
   // Keep "Fo starts in N min", "Today"/"Tomorrow" and overdue colouring current.
   setInterval(() => { render(); }, 30000);
@@ -880,5 +890,5 @@
     setTimeout(() => { if (state.sheetStale && document.activeElement?.id !== 'foAnswer') renderSheet(); }, 150);
   });
 
-  loadAll().catch((e) => toast(`Couldn’t load: ${e.message}`, { error: true, ms: 8000 }));
+  loadAll().then(liveUpdates).catch((e) => toast(`Couldn’t load: ${e.message}`, { error: true, ms: 8000 }));
 })();

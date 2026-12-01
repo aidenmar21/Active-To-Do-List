@@ -4,10 +4,15 @@
   "private": true,
   "description": "To-do list where Wajo AI categorizes each task and completes or prepares it for you",
   "main": "server.js",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server.js",
     "test": "node --test --test-timeout=20000 test/*.test.js",
     "smoke": "node scripts/smoke.js"
+  },
+  "dependencies": {
+    "@vercel/blob": "2.9.0"
   }
 }

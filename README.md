@@ -57,3 +57,11 @@ There are 25 tests:
 | `lib/store.js` | JSON file storage in `data/tasks.json` |
 | `web/` | The UI (vanilla HTML/CSS/JS) |
 | `scripts/smoke.js` | Live API check |
+
+## Running on Vercel without your computer
+
+- **Tasks are saved** in a private Vercel Blob store (one JSON file), so they stay until you delete them or press Clear.
+- **Fo keeps working with no tab open.** A GitHub Actions schedule (`.github/workflows/keep-fo-working.yml`) calls `/api/cron` about every 10 minutes. Each run starts to-dos that are due, checks on the ones Fo is working on, and saves the results. While the app is open, it also does this on every visit.
+- **No shared secret.** GitHub signs a short-lived identity token for each run. The app accepts it only from this repo's `main` branch and that workflow (`CRON_GITHUB_REPOSITORY_ID` and `CRON_GITHUB_OWNER_ID` on Vercel).
+- **A to-do is never sent to Fo twice**, even when two runs overlap. A run first saves its claim on the task, and only the run whose claim was stored talks to Fo. Work that gets cut off by Vercel's time limit is resumed by asking Fo for its reply, never by sending the task again.
+- **Caveat:** GitHub's schedules are best effort and can run 5–15 minutes late. GitHub also pauses them after 60 days with no commits to the repo; re-enable it on the repo's Actions tab.

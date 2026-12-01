@@ -147,7 +147,10 @@ h1 {
 
 .empty { text-align: center; padding: 30vh 20px 0; color: var(--text-2); font-size: 20px; }
 .empty p { margin: 0 0 12px; font-weight: 600; }
-.empty .accent-btn { font-size: 15px; }
+.empty-hint { font-size: 15px; }
+.main { cursor: text; }
+.main .row, .main button, .completed-bar { cursor: auto; }
+.main button { cursor: pointer; }
 
 /* floating "+" button, bottom right */
 .toolbar {

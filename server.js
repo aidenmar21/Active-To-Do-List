@@ -12,6 +12,17 @@ const { demoCategorize } = require('./lib/demo');
 const { createFoClient } = require('./lib/fo');
 const { classifyForFo } = require('./lib/foPolicy');
 const { createAuth } = require('./lib/auth');
+const { createBlobBackend, createSync } = require('./lib/sync');
+const { createGithubOidcVerifier } = require('./lib/ghOidc');
+
+// On Vercel, lets work finish after the response is sent (same hook as @vercel/functions' waitUntil).
+function waitUntil(promise) {
+  const ctx = globalThis[Symbol.for('@vercel/request-context')]?.get?.();
+  if (ctx?.waitUntil) ctx.waitUntil(promise); else promise.catch(() => {});
+}
+const HOSTED_REQUEST_BUDGET_MS = 60 * 1000;  // keep working this long after someone uses the app
+const HOSTED_CRON_BUDGET_MS = 240 * 1000;    // and this long on each scheduled run (Vercel's limit is 300 s)
+const STALE_MS = 5 * 60 * 1000;              // work another instance started but never finished
 
 const FO_ACTIVE = ['working'];
 const FO_LOCKED = ['working', 'complete', 'question', 'prepared']; // Fo has started; don't re-plan
@@ -86,12 +97,21 @@ const MAX_TITLE = 500;
 const MAX_NOTES = 4000;
 const MAX_BATCH = 50;
 
-function createApp({ config = loadConfig(), provider, fo } = {}) {
+function createApp({ config = loadConfig(), provider, fo, backend, githubVerifier } = {}) {
   // Live only when BOTH a key and a base URL are set — the key is never sent to a guessed host.
   const configured = !!(config.wajo.apiKey && config.wajo.baseUrl);
   if (!fo && !provider && configured && config.wajo.protocol === 'mcp') fo = createFoClient(config.wajo);
   provider = provider || (configured && config.wajo.protocol !== 'mcp' ? createProvider(config.wajo) : createDemoProvider());
-  const store = createStore(config.dataFile);
+  // Hosted: memory + private Vercel Blob (the file system there is wiped). Local: a JSON file.
+  if (!backend && config.hosted && config.blobToken) backend = createBlobBackend({ token: config.blobToken, pathname: config.blobPath });
+  const store = createStore(backend ? null : config.dataFile);
+  const sync = backend ? createSync(store, backend, {
+    onMerge: ({ changed: c, removed }) => { for (const t of c) broadcast('task', t); for (const id of removed) broadcast('removed', { id }); },
+  }) : null;
+  if (config.hosted && !sync) console.error('Hosted without BLOB_READ_WRITE_TOKEN: tasks will not be saved. Connect a Blob store to the project.');
+  let workUntil = 0; // hosted: background work stops at this time and resumes on the next request or scheduled run
+  const outOfTime = () => !!sync && Date.now() > workUntil;
+  const persist = () => (sync ? sync.flush().catch((e) => console.error('[sync] save failed:', e.message)) : Promise.resolve());
   const auth = createAuth({ password: config.appPassword, secret: config.sessionSecret, secure: config.secureCookies });
   // Fail closed: a deployed app with no (or a weak) password serves nothing.
   const authProblem = auth.weak ? `APP_PASSWORD must be at least ${auth.MIN_PASSWORD} characters`
@@ -109,11 +129,13 @@ function createApp({ config = loadConfig(), provider, fo } = {}) {
   // ---------- job queue ----------
   const queue = [];
   let running = 0;
+  const jobIds = new Set(); // tasks queued or running in this instance
 
   function enqueue(id, opts = {}) {
     const runId = crypto.randomUUID();
     const t = store.update(id, { status: 'queued', error: null, runId });
     changed(t);
+    jobIds.add(id);
     queue.push({ id, runId, ...opts });
     pump();
   }
@@ -122,7 +144,7 @@ function createApp({ config = loadConfig(), provider, fo } = {}) {
     while (running < config.concurrency && queue.length) {
       const job = queue.shift();
       running++;
-      run(job).finally(() => { running--; pump(); });
+      run(job).finally(() => { running--; jobIds.delete(job.id); pump(); });
     }
   }
 
@@ -203,40 +225,67 @@ function createApp({ config = loadConfig(), provider, fo } = {}) {
     });
   }
 
+  /**
+   * Mark the task as Fo's and make sure that claim is stored before Fo is asked anything. When hosted,
+   * another instance (or the schedule) could be trying the same task; only the stored claim proceeds,
+   * so Fo never gets the same to-do twice.
+   */
+  async function claim(id, patch) {
+    const mine = crypto.randomUUID();
+    setFo(id, { ...patch, status: 'working', claim: mine, claimedAt: new Date().toISOString() });
+    if (!sync) return { ok: true, mine };
+    try { await sync.flush(); } catch (e) {
+      console.error('[fo] could not save claim:', e.message);
+      return { ok: false, mine };
+    }
+    return { ok: store.get(id)?.fo?.claim === mine, mine };
+  }
+
   async function startFo(id, { approved = false } = {}) {
     const t = store.get(id);
     if (!t || !fo || foInflight.has(id)) return;
     foInflight.add(id);
     const message = foMessage(t, { approved: approved || t.fo?.plan === 'confirm' });
-    setFo(id, { status: 'working', progress: 'Starting…', startedAt: new Date().toISOString(), error: null, nudged: false,
-      history: [...(t.fo?.history || []), { role: 'you', text: message, at: new Date().toISOString() }] });
+    const prev = { status: t.fo?.status, progress: t.fo?.progress || '' };
     try {
+      const c = await claim(id, { progress: 'Starting…', startedAt: new Date().toISOString(), error: null, nudged: false, conversationId: null,
+        history: [...(t.fo?.history || []), { role: 'you', text: message, at: new Date().toISOString() }] });
+      if (!c.ok) {
+        // Lost the race (another run has it) → leave it. Couldn't save → undo; it's tried again next run.
+        if (store.get(id)?.fo?.claim === c.mine) setFo(id, { ...prev, claim: null, history: t.fo?.history || [] });
+        return;
+      }
       const r = await fo.ask(message, { newConversation: true });
+      if (r.conversationId) { setFo(id, { conversationId: r.conversationId }); await persist(); }
       await followFo(id, r);
     } catch (e) {
       setFo(id, { status: 'failed', error: e.message, progress: '' });
-    } finally { foInflight.delete(id); }
+    } finally { foInflight.delete(id); await persist(); }
   }
 
   async function replyToFo(id, message) {
     const t = store.get(id);
     if (!t || !fo || foInflight.has(id)) return;
     foInflight.add(id);
-    setFo(id, { status: 'working', progress: 'Sending your answer…', error: null,
-      history: [...(t.fo?.history || []), { role: 'you', text: message, at: new Date().toISOString() }] });
     try {
+      const c = await claim(id, { progress: 'Sending your answer…', error: null,
+        history: [...(t.fo?.history || []), { role: 'you', text: message, at: new Date().toISOString() }] });
+      if (!c.ok) {
+        if (store.get(id)?.fo?.claim === c.mine) setFo(id, { status: t.fo.status, progress: '', claim: null, history: t.fo?.history || [] });
+        return;
+      }
       const r = await fo.ask(message, { conversationId: t.fo.conversationId });
       await followFo(id, r);
     } catch (e) {
       setFo(id, { status: 'failed', error: e.message, progress: '' });
-    } finally { foInflight.delete(id); }
+    } finally { foInflight.delete(id); await persist(); }
   }
 
   /** Apply one Fo reply, then keep waiting while Fo says it's still working. */
   async function followFo(id, r) {
     let errors = 0;
     for (;;) {
-      if (stopped) return; // server shutting down; resumes on next start
+      if (stopped || outOfTime()) return; // shutting down / out of time: still 'working', resumes next run
       const t = store.get(id);
       if (!t) return; // deleted meanwhile
       const conversationId = r.conversationId || t.fo?.conversationId || null;
@@ -279,29 +328,63 @@ function createApp({ config = loadConfig(), provider, fo } = {}) {
       if (Date.parse(f.startAt) <= now) startFo(t.id);
     }
   }
-  const foTimer = fo ? setInterval(foTick, config.foTickMs) : null;
+  // Local: a timer checks every few seconds. Hosted: each request and each scheduled run calls catchUp().
+  const foTimer = fo && !sync ? setInterval(foTick, config.foTickMs) : null;
   foTimer?.unref?.();
 
-  // Resume: Fo turns that were in progress when the server stopped.
-  if (fo) {
+  /**
+   * Pick up anything unfinished: Fo turns in progress (by asking Fo for the reply — never re-sending the
+   * task), and to-dos still waiting to be sorted. Locally this runs once at start; hosted, on every visit.
+   */
+  function catchUp() {
+    const now = Date.now();
+    const stale = (iso) => !iso || now - Date.parse(iso) > STALE_MS;
+    if (fo) {
+      for (const t of store.all()) {
+        if (!t.fo || !FO_ACTIVE.includes(t.fo.status) || foInflight.has(t.id)) continue;
+        if (t.fo.conversationId) {
+          foInflight.add(t.id);
+          followFo(t.id, { status: 'working', progress: t.fo.progress, conversationId: t.fo.conversationId })
+            .catch((e) => setFo(t.id, { status: 'failed', error: e.message, progress: '' }))
+            .finally(() => { foInflight.delete(t.id); return persist(); });
+        } else if (!sync || stale(t.fo.claimedAt || t.fo.startedAt)) {
+          // Claimed, but Fo's conversation was never recorded: we can't tell whether Fo got it, so don't resend.
+          setFo(t.id, { status: 'failed', error: 'Interrupted before Fo started — check with Fo, or try again.', progress: '' });
+        }
+      }
+      foTick();
+    }
     for (const t of store.all()) {
-      if (t.fo && FO_ACTIVE.includes(t.fo.status) && t.fo.conversationId && !foInflight.has(t.id)) {
-        foInflight.add(t.id);
-        followFo(t.id, { status: 'working', progress: t.fo.progress, conversationId: t.fo.conversationId }).finally(() => foInflight.delete(t.id));
-      } else if (t.fo && FO_ACTIVE.includes(t.fo.status)) {
-        setFo(t.id, { status: 'failed', error: 'Interrupted before Fo started — try again.', progress: '' });
+      if (PENDING.includes(t.status) && !jobIds.has(t.id) && (!sync || stale(t.updatedAt))) {
+        enqueue(t.id, { forcedCategory: t.manual ? t.category : undefined });
       }
     }
   }
+  if (!sync) catchUp();
 
-  // Re-queue anything that was mid-flight when the server last stopped.
-  for (const t of store.all()) if (PENDING.includes(t.status)) enqueue(t.id, { forcedCategory: t.manual ? t.category : undefined });
+  /** Hosted: keep going until the work is done or the time budget runs out, then save. */
+  async function settle() {
+    while (!(running === 0 && queue.length === 0 && foInflight.size === 0) && Date.now() < workUntil + 15000) {
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    await persist();
+  }
+  async function hostedRun(budgetMs, { force = false } = {}) {
+    workUntil = Math.max(workUntil, Date.now() + budgetMs);
+    await sync.load({ force });
+    catchUp();
+    await settle();
+  }
 
   // ---------- helpers ----------
   function send(res, status, body) {
-    const json = JSON.stringify(body);
-    res.writeHead(status, { ...SECURITY_HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(json);
+    const write = () => {
+      res.writeHead(status, { ...SECURITY_HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(body));
+    };
+    // Hosted: a change is only confirmed once it's saved, so a reload (maybe on another instance) shows it.
+    if (sync && store.isDirty()) return persist().then(write);
+    write();
   }
   function readBody(req) {
     return new Promise((resolve, reject) => {
@@ -332,8 +415,8 @@ function createApp({ config = loadConfig(), provider, fo } = {}) {
   function statusInfo() {
     let host = '';
     try { host = new URL(config.wajo.baseUrl).host; } catch { /* ignore */ }
-    if (fo) return { mode: 'live', provider: 'fo', model: 'Fo', host, keyConfigured: true, baseUrlConfigured: true, foDelayMinutes: config.foDelayMs / 60000 };
-    return { mode: provider.live ? 'live' : 'demo', provider: provider.name, model: provider.model, host: provider.live ? host : null, keyConfigured: !!config.wajo.apiKey, baseUrlConfigured: !!config.wajo.baseUrl };
+    if (fo) return { mode: 'live', provider: 'fo', model: 'Fo', host, keyConfigured: true, baseUrlConfigured: true, foDelayMinutes: config.foDelayMs / 60000, hosted: !!sync };
+    return { hosted: !!sync, mode: provider.live ? 'live' : 'demo', provider: provider.name, model: provider.model, host: provider.live ? host : null, keyConfigured: !!config.wajo.apiKey, baseUrlConfigured: !!config.wajo.baseUrl };
   }
 
   async function login(req, res) {
@@ -346,12 +429,37 @@ function createApp({ config = loadConfig(), provider, fo } = {}) {
     return send(res, 200, { ok: true });
   }
 
+  const gh = config.cronGithub?.repositoryId && config.cronGithub?.ownerId ? (githubVerifier || createGithubOidcVerifier(config.cronGithub)) : null;
+  async function cronAllowed(req) {
+    const header = String(req.headers.authorization || '');
+    if (config.cronSecret) {
+      const a = crypto.createHash('sha256').update(header).digest();
+      const b = crypto.createHash('sha256').update(`Bearer ${config.cronSecret}`).digest();
+      if (crypto.timingSafeEqual(a, b)) return true;
+    }
+    if (gh && /^Bearer [\w-]+\.[\w-]+\.[\w-]+$/.test(header)) {
+      try { await gh.verify(header.slice(7)); return true; }
+      catch (e) { console.warn('[cron] rejected GitHub token:', e.message); }
+    }
+    return false;
+  }
+
+  async function cron(req, res) {
+    if ((!config.cronSecret && !gh) || !sync) return send(res, 404, { error: 'Not found' });
+    if (req.method !== 'POST' && req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' });
+    if (!(await cronAllowed(req))) return send(res, 401, { error: 'Unauthorized' });
+    await hostedRun(config.hostedCronBudgetMs ?? HOSTED_CRON_BUDGET_MS, { force: true });
+    const count = (s) => store.all().filter((t) => t.fo?.status === s && !t.done).length;
+    return send(res, 200, { ok: true, tasks: store.all().length, scheduled: count('scheduled'), working: count('working') + store.all().filter((t) => PENDING.includes(t.status)).length, waitingOnYou: count('awaiting_ok') + count('question') });
+  }
+
   // ---------- routes ----------
   async function api(req, res, url) {
     const parts = url.pathname.split('/').filter(Boolean); // ['api', 'tasks', id?, action?]
     const m = req.method;
 
     if (parts[1] === 'events' && m === 'GET') {
+      if (sync) return send(res, 404, { error: 'Live updates use polling here' });
       if (clients.size >= MAX_SSE) return send(res, 429, { error: 'Too many open connections' });
       res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
       res.write(`event: hello\ndata: ${JSON.stringify(statusInfo())}\n\n`);
@@ -504,6 +612,8 @@ function createApp({ config = loadConfig(), provider, fo } = {}) {
     const blocked = rejectForeign(req, url);
     if (blocked) return send(res, 403, { error: blocked });
     try {
+      // The schedule (GitHub Actions) calls this with CRON_SECRET; it does no cookie login.
+      if (url.pathname === '/api/cron') return await cron(req, res);
       if (authProblem) return send(res, 503, { error: authProblem });
       if (auth.enabled) {
         if (url.pathname === '/api/login') return await login(req, res);
@@ -518,7 +628,12 @@ function createApp({ config = loadConfig(), provider, fo } = {}) {
         if (session.renew) res.setHeader('Set-Cookie', auth.cookieHeader(auth.issue()));
         if (url.pathname === '/login.html') { res.writeHead(302, { ...SECURITY_HEADERS, Location: '/', 'Cache-Control': 'no-store' }); return res.end(); }
       }
-      if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+      if (url.pathname.startsWith('/api/')) {
+        if (!sync) return await api(req, res, url);
+        await sync.load();
+        try { return await api(req, res, url); }
+        finally { waitUntil(hostedRun(config.hostedRequestBudgetMs ?? HOSTED_REQUEST_BUDGET_MS).catch((e) => console.error('[hosted]', e.message))); }
+      }
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed' });
       return serveStatic(req, res, url);
     } catch (err) {
@@ -529,7 +644,7 @@ function createApp({ config = loadConfig(), provider, fo } = {}) {
   const server = http.createServer(handler);
 
   server.on('close', () => { stopped = true; clearInterval(foTimer); });
-  return { server, handler, store, provider, fo, statusInfo, foTick, idle: () => running === 0 && queue.length === 0 && foInflight.size === 0 };
+  return { server, handler, store, sync, provider, fo, statusInfo, foTick, catchUp, hostedRun, idle: () => running === 0 && queue.length === 0 && foInflight.size === 0 };
 }
 
 if (require.main === module) {

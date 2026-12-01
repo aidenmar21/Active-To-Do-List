@@ -1,5 +1,5 @@
 {
   "functions": {
-    "server.js": { "includeFiles": "web/**" }
+    "server.js": { "includeFiles": "web/**", "maxDuration": 300 }
   }
 }

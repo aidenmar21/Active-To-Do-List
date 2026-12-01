@@ -1,0 +1,33 @@
+# Keeps Fo working while nobody has the app open: every ~10 minutes GitHub calls the app's /api/cron,
+# which starts to-dos that are due, checks on ones Fo is doing, and saves the results.
+# No secret is stored anywhere: GitHub signs a short-lived identity token for this run, and the app only
+# accepts tokens from this repository's main branch and this workflow.
+# Optional repository variable APP_URL if the app moves (default below).
+name: Keep Fo working
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # lets this run ask GitHub for its signed identity token
+
+concurrency:
+  group: keep-fo-working
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - name: Nudge the app
+        env:
+          APP_URL: ${{ vars.APP_URL || 'https://active-to-do-list.vercel.app' }}
+        run: |
+          TOKEN=$(curl -sS --fail -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=active-to-do-list-cron" | jq -r .value)
+          echo "::add-mask::$TOKEN"
+          curl --fail-with-body -sS --max-time 320 --retry 2 --retry-delay 20 \
+            -X POST -H "Authorization: Bearer $TOKEN" "$APP_URL/api/cron"
