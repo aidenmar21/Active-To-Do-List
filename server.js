@@ -64,7 +64,8 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 function rejectForeign(req, url) {
   const extra = String(process.env.ALLOWED_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
   const hostOk = (h) => { try { const n = new URL(`http://${h}`).hostname.toLowerCase(); return LOCAL_HOSTS.has(n) || n.endsWith('.localhost') || extra.includes(n); } catch { return false; } };
-  if (!hostOk(req.headers.host || '')) return 'Unknown host';
+  // DNS rebinding only threatens apps on this computer; on Vercel the public domain is routed by Vercel itself.
+  if (!process.env.VERCEL && !hostOk(req.headers.host || '')) return 'Unknown host';
   if (!url.pathname.startsWith('/api/')) return null;
   const site = req.headers['sec-fetch-site'];
   if (site && site !== 'same-origin' && site !== 'none') return 'Cross-site requests are not allowed';
@@ -478,7 +479,7 @@ function createApp({ config = loadConfig(), provider, fo } = {}) {
     });
   }
 
-  const server = http.createServer(async (req, res) => {
+  const handler = async (req, res) => {
     let url;
     try { url = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400, SECURITY_HEADERS); return res.end('Bad request'); }
     const blocked = rejectForeign(req, url);
@@ -491,10 +492,11 @@ function createApp({ config = loadConfig(), provider, fo } = {}) {
       if (!res.headersSent) send(res, err.status || 500, { error: err.status ? err.message : 'Internal server error' });
       if (!err.status) console.error(err);
     }
-  });
+  };
+  const server = http.createServer(handler);
 
   server.on('close', () => { stopped = true; clearInterval(foTimer); });
-  return { server, store, provider, fo, statusInfo, foTick, idle: () => running === 0 && queue.length === 0 && foInflight.size === 0 };
+  return { server, handler, store, provider, fo, statusInfo, foTick, idle: () => running === 0 && queue.length === 0 && foInflight.size === 0 };
 }
 
 if (require.main === module) {
@@ -517,4 +519,10 @@ if (require.main === module) {
   });
 }
 
-module.exports = { looksLikeQuestion, createApp };
+// Vercel imports this file and calls the default export for every request.
+let vercelApp = null;
+function vercelHandler(req, res) {
+  vercelApp = vercelApp || createApp();
+  return vercelApp.handler(req, res);
+}
+module.exports = Object.assign(vercelHandler, { looksLikeQuestion, createApp });
