@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>To-Do</title>
+  <meta name="description" content="A simple to-do list. Wajo quietly does what it can in the background.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="To-Do">
+  <meta name="theme-color" content="#f7f4ee" id="themeColor">
+  <link rel="icon" href="icon.svg">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="styles.css">
+  <script src="theme.js"></script>
+</head>
+<body>
+  <header class="nav">
+    <span id="modeTag" class="mode-tag" hidden>Demo</span>
+    <button id="themeBtn" class="nav-btn" type="button" aria-label="Switch to dark mode">
+      <svg class="i-moon" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M20.5 14.4A8.5 8.5 0 0 1 9.6 3.5a8.5 8.5 0 1 0 10.9 10.9z" fill="currentColor"/></svg>
+      <svg class="i-sun" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></g></svg>
+    </button>
+  </header>
+
+  <main id="main" class="main">
+    <h1>To-Do</h1>
+
+    <div id="completedBar" class="completed-bar" hidden>
+      <span><span id="doneCount">0</span> Completed <span class="dot">·</span> <button id="clearDone" class="plain-btn" type="button">Clear</button></span>
+      <button id="toggleDone" class="accent-btn" type="button">Show</button>
+    </div>
+
+    <ul id="list" class="list" aria-label="To-dos"></ul>
+    <ul id="newList" class="list" aria-label="New to-do"></ul>
+
+    <div id="empty" class="empty" hidden>
+      <p>No To-Dos</p>
+      <button id="sampleBtn" class="accent-btn" type="button">Add examples</button>
+    </div>
+
+    <div id="tapArea" class="tap-area" aria-hidden="true"></div>
+  </main>
+
+  <div class="top-glow" aria-hidden="true"></div>
+  <footer id="toolbar" class="toolbar">
+    <button id="newBtn" class="new-btn" type="button" aria-label="New To-Do" title="New To-Do">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+    </button>
+  </footer>
+
+  <div id="scrim" class="scrim" hidden></div>
+  <section id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sHeading" hidden>
+    <div class="sheet-bar" id="sheetBar">
+      <span></span>
+      <h2 id="sHeading">Details</h2>
+      <button id="sClose" class="accent-btn strong" type="button">Done</button>
+    </div>
+    <div id="sBody" class="sheet-body"></div>
+  </section>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="markdown.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
