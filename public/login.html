@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>To-Do · Log In</title>
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="styles.css">
+  <script src="theme.js"></script>
+</head>
+<body class="login-page">
+  <div class="top-glow" aria-hidden="true"></div>
+  <main class="login">
+    <h1>To-Do</h1>
+    <p class="login-sub">Enter your password. You’ll stay logged in on this device.</p>
+    <form id="loginForm" class="login-form" novalidate>
+      <label class="visually-hidden" for="pw">Password</label>
+      <input id="pw" name="password" type="password" autocomplete="current-password" placeholder="Password" required autofocus>
+      <button id="loginBtn" class="login-btn" type="submit">Log In</button>
+      <p id="loginErr" class="login-err" role="alert" hidden></p>
+    </form>
+  </main>
+  <script src="login.js"></script>
+</body>
+</html>

@@ -38,6 +38,7 @@
     const res = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
     let data = {};
     try { data = await res.json(); } catch { /* empty */ }
+    if (res.status === 401 && data.login) { location.replace('/login.html'); throw new Error('Log in first'); }
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     return data;
   }

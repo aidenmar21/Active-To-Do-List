@@ -11,6 +11,7 @@ const { processTask, CATEGORIES } = require('./lib/agent');
 const { demoCategorize } = require('./lib/demo');
 const { createFoClient } = require('./lib/fo');
 const { classifyForFo } = require('./lib/foPolicy');
+const { createAuth } = require('./lib/auth');
 
 const FO_ACTIVE = ['working'];
 const FO_LOCKED = ['working', 'complete', 'question', 'prepared']; // Fo has started; don't re-plan
@@ -53,6 +54,8 @@ const SECURITY_HEADERS = {
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Resource-Policy': 'same-origin',
 };
+// Files the login page needs before you're logged in. Everything else (the app and all data) needs a session.
+const LOGIN_FILES = new Set(['/login.html', '/login.js', '/styles.css', '/icon.svg', '/theme.js']);
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /**
@@ -88,6 +91,11 @@ function createApp({ config = loadConfig(), provider, fo } = {}) {
   if (!fo && !provider && configured && config.wajo.protocol === 'mcp') fo = createFoClient(config.wajo);
   provider = provider || (configured && config.wajo.protocol !== 'mcp' ? createProvider(config.wajo) : createDemoProvider());
   const store = createStore(config.dataFile);
+  const auth = createAuth({ password: config.appPassword, secret: config.sessionSecret, secure: config.secureCookies });
+  // Fail closed: a deployed app with no (or a weak) password serves nothing.
+  const authProblem = auth.weak ? `APP_PASSWORD must be at least ${auth.MIN_PASSWORD} characters`
+    : config.requireLogin && !auth.enabled ? 'Set APP_PASSWORD to use this app' : null;
+  if (authProblem) console.error(`Login is not set up: ${authProblem}.`);
   const clients = new Set();
 
   // ---------- live updates (Server-Sent Events) ----------
@@ -327,6 +335,16 @@ function createApp({ config = loadConfig(), provider, fo } = {}) {
     return { mode: provider.live ? 'live' : 'demo', provider: provider.name, model: provider.model, host: provider.live ? host : null, keyConfigured: !!config.wajo.apiKey, baseUrlConfigured: !!config.wajo.baseUrl };
   }
 
+  async function login(req, res) {
+    if (req.method !== 'POST') return send(res, 405, { error: 'Method not allowed' });
+    const wait = auth.lockedFor(req);
+    if (wait) { res.setHeader('Retry-After', String(wait)); return send(res, 429, { error: `Too many wrong passwords. Try again in ${Math.ceil(wait / 60)} min.` }); }
+    const body = await readBody(req);
+    if (!auth.tryPassword(req, body.password)) return send(res, 401, { error: 'Wrong password' });
+    res.setHeader('Set-Cookie', auth.cookieHeader(auth.issue()));
+    return send(res, 200, { ok: true });
+  }
+
   // ---------- routes ----------
   async function api(req, res, url) {
     const parts = url.pathname.split('/').filter(Boolean); // ['api', 'tasks', id?, action?]
@@ -485,6 +503,20 @@ function createApp({ config = loadConfig(), provider, fo } = {}) {
     const blocked = rejectForeign(req, url);
     if (blocked) return send(res, 403, { error: blocked });
     try {
+      if (authProblem) return send(res, 503, { error: authProblem });
+      if (auth.enabled) {
+        if (url.pathname === '/api/login') return await login(req, res);
+        if (url.pathname === '/api/logout' && req.method === 'POST') { res.setHeader('Set-Cookie', auth.clearCookieHeader()); return send(res, 200, { ok: true }); }
+        const session = auth.check(req);
+        if (!session.ok) {
+          if (LOGIN_FILES.has(url.pathname)) return serveStatic(req, res, url);
+          if (url.pathname.startsWith('/api/')) return send(res, 401, { error: 'Log in first', login: true });
+          res.writeHead(302, { ...SECURITY_HEADERS, Location: '/login.html', 'Cache-Control': 'no-store' });
+          return res.end();
+        }
+        if (session.renew) res.setHeader('Set-Cookie', auth.cookieHeader(auth.issue()));
+        if (url.pathname === '/login.html') { res.writeHead(302, { ...SECURITY_HEADERS, Location: '/', 'Cache-Control': 'no-store' }); return res.end(); }
+      }
       if (url.pathname.startsWith('/api/')) return await api(req, res, url);
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Method not allowed' });
       return serveStatic(req, res, url);
