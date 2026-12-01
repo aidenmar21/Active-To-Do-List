@@ -12,7 +12,7 @@ Wajo only produces text. It never sends, books or buys anything for you.
 
 ### Colors
 
-The palette is designed for comfortable reading. The full reasoning is at the top of `public/styles.css`.
+The palette is designed for comfortable reading. The full reasoning is at the top of `web/styles.css`.
 - **No pure white or black:** warm paper (#F7F4EE) and warm charcoal (#1F1D1A). Body text sits at about 13:1 contrast instead of a glaring 21:1, still far above the 7:1 accessibility bar.
 - **Warm undertone:** every neutral is tinted toward the yellow's hue so the colors read as one family.
 - **One accent:** a single matte ochre-yellow, used only for things that carry meaning (60-30-10 rule).
@@ -55,5 +55,5 @@ There are 25 tests:
 | `lib/provider.js` | Wajo API client (all settings configurable) |
 | `lib/demo.js` | Offline demo engine |
 | `lib/store.js` | JSON file storage in `data/tasks.json` |
-| `public/` | The UI (vanilla HTML/CSS/JS) |
+| `web/` | The UI (vanilla HTML/CSS/JS) |
 | `scripts/smoke.js` | Live API check |

@@ -44,7 +44,8 @@ function foMessage(t, { approved }) {
   return lines.join('\n');
 }
 
-const PUBLIC = path.join(__dirname, 'public');
+// Not named "public": Vercel would serve that folder straight from its CDN, skipping the login check.
+const PUBLIC = path.join(__dirname, 'web');
 const MAX_SSE = 20;
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",

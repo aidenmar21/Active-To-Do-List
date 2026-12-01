@@ -14,7 +14,7 @@ const path = require('path');
 const { createApp } = require('../server');
 const { createDemoProvider } = require('../lib/demo');
 const { loadConfig } = require('../lib/config');
-const { renderMarkdown } = require('../public/markdown');
+const { renderMarkdown } = require('../web/markdown');
 const SAMPLES = require('../lib/samples');
 
 function tmpConfig() {

@@ -8,7 +8,7 @@ const path = require('path');
 const http = require('http');
 const { loadConfig } = require('../lib/config');
 const { createApp } = require('../server');
-const { renderMarkdown } = require('../public/markdown');
+const { renderMarkdown } = require('../web/markdown');
 
 async function start() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wajo-sec-'));
