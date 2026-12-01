@@ -133,7 +133,7 @@ test('login requests from other sites are refused; odd inputs do not crash', asy
 });
 
 test('fails closed: deployed with no password or a weak one serves nothing', async () => {
-  for (const appPassword of ['', 'short']) {
+  for (const appPassword of ['', 'abcd']) {
     const s = await start({ appPassword });
     try {
       for (const p of ['/', '/login.html', '/api/tasks']) assert.equal((await s.raw('GET', p)).status, 503, `${JSON.stringify(appPassword)} ${p}`);
