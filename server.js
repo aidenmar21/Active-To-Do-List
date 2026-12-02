@@ -451,7 +451,7 @@ function createApp({ config = loadConfig(), provider, fo, backend, githubVerifie
     if (!(await cronAllowed(req))) return send(res, 401, { error: 'Unauthorized' });
     await hostedRun(config.hostedCronBudgetMs ?? HOSTED_CRON_BUDGET_MS, { force: true });
     const count = (s) => store.all().filter((t) => t.fo?.status === s && !t.done).length;
-    return send(res, 200, { ok: true, tasks: store.all().length, scheduled: count('scheduled'), working: count('working') + store.all().filter((t) => PENDING.includes(t.status)).length, waitingOnYou: count('awaiting_ok') + count('question') });
+    return send(res, 200, { ok: true, tasks: store.all().length, scheduled: count('scheduled'), working: count('working') + store.all().filter((t) => PENDING.includes(t.status)).length, waitingOnYou: count('awaiting_ok') + count('question'), finishedByFo: store.all().filter((t) => t.fo?.status === 'complete').length, failed: count('failed') });
   }
 
   // ---------- routes ----------
