@@ -190,3 +190,40 @@ test('GitHub schedule token: only a genuine token from this repo’s main-branch
     assert.equal((await fetch(url, { method: 'POST' })).status, 401);
   } finally { app.server.closeAllConnections?.(); await new Promise((r) => app.server.close(r)); }
 });
+
+test('Blob backend: saves keep working when downloads report a different ETag than the storage API', async () => {
+  // Mimics real Vercel Blob: put/head report one ETag, the download response another. Writes are checked
+  // against the API one. (Using the download one is what made every save fail with "storage kept changing".)
+  const blobPath = require.resolve('@vercel/blob');
+  const saved = require.cache[blobPath];
+  class BlobPreconditionFailedError extends Error {}
+  class BlobNotFoundError extends Error {}
+  let doc = null; let v = 0;
+  const api = () => `"api-${v}"`;
+  require.cache[blobPath] = { id: blobPath, filename: blobPath, loaded: true, exports: {
+    BlobPreconditionFailedError, BlobNotFoundError,
+    async head() { if (!doc) throw new BlobNotFoundError('not found'); return { etag: api() }; },
+    async get() { if (!doc) return null; return { statusCode: 200, stream: new Response(doc).body, blob: { etag: `W/"cdn-${v}"` } }; },
+    async put(_p, body, o) { if (o.ifMatch && o.ifMatch !== api()) throw new BlobPreconditionFailedError('Precondition failed: ETag mismatch.'); doc = body; v++; return { etag: api() }; },
+  } };
+  delete require.cache[require.resolve('../lib/sync')];
+  try {
+    const { createBlobBackend, createSync } = require('../lib/sync');
+    const { createStore } = require('../lib/store');
+    const backend = createBlobBackend({ token: 't', pathname: 'p.json' });
+    const a = createStore(null); const sa = createSync(a, backend);
+    const b = createStore(null); const sb = createSync(b, backend);
+    a.add({ id: '1', title: 'first', createdAt: '1' });
+    assert.equal(await sa.flush(), true);
+    await sb.load({ force: true });
+    b.update('1', { title: 'edited' });
+    assert.equal(await sb.flush(), true, 'second instance can save after reading');
+    a.add({ id: '2', title: 'second', createdAt: '2' });
+    assert.equal(await sa.flush(), true, 'first instance can save again');
+    const stored = JSON.parse(doc);
+    assert.deepEqual(stored.tasks.map((t) => [t.id, t.title]).sort(), [['1', 'edited'], ['2', 'second']]);
+  } finally {
+    if (saved) require.cache[blobPath] = saved; else delete require.cache[blobPath];
+    delete require.cache[require.resolve('../lib/sync')];
+  }
+});
