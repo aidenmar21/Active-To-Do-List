@@ -22,6 +22,7 @@ function waitUntil(promise) {
 }
 const HOSTED_REQUEST_BUDGET_MS = 60 * 1000;  // keep working this long after someone uses the app
 const HOSTED_CRON_BUDGET_MS = 240 * 1000;    // and this long on each scheduled run (Vercel's limit is 300 s)
+const MAX_CHAIN = 40;                         // back-to-back runs (~2½ hours) before waiting for the schedule
 const STALE_MS = 5 * 60 * 1000;              // work another instance started but never finished
 
 const FO_ACTIVE = ['working'];
@@ -445,12 +446,29 @@ function createApp({ config = loadConfig(), provider, fo, backend, githubVerifie
     return false;
   }
 
+  /** Start the next run (same secret Vercel's schedule uses). Only waits until it's been accepted. */
+  async function chainNext(depth) {
+    const host = config.selfUrl;
+    if (!config.cronSecret || !host) return;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3000);
+    try {
+      await fetch(`${host}/api/cron`, { method: 'POST', signal: ctrl.signal, headers: { Authorization: `Bearer ${config.cronSecret}`, 'X-Chain-Depth': String(depth) } });
+    } catch (e) {
+      if (e.name !== 'AbortError') console.warn('[cron] could not start the next run:', e.message);
+    } finally { clearTimeout(timer); }
+  }
+
   async function cron(req, res) {
     if ((!config.cronSecret && !gh) || !sync) return send(res, 404, { error: 'Not found' });
     if (req.method !== 'POST' && req.method !== 'GET') return send(res, 405, { error: 'Method not allowed' });
     if (!(await cronAllowed(req))) return send(res, 401, { error: 'Unauthorized' });
     await hostedRun(config.hostedCronBudgetMs ?? HOSTED_CRON_BUDGET_MS, { force: true });
     const count = (s) => store.all().filter((t) => t.fo?.status === s && !t.done).length;
+    // The schedule only fires every 15 minutes (Vercel's free plan). While Fo still has something to start or
+    // finish, hand straight over to a fresh run so work never sits waiting for the next tick.
+    const depth = Math.max(0, parseInt(req.headers['x-chain-depth'], 10) || 0);
+    if ((count('scheduled') || count('working')) && depth < (config.maxChain ?? MAX_CHAIN)) await chainNext(depth + 1);
     return send(res, 200, { ok: true, tasks: store.all().length, scheduled: count('scheduled'), working: count('working') + store.all().filter((t) => PENDING.includes(t.status)).length, waitingOnYou: count('awaiting_ok') + count('question'), finishedByFo: store.all().filter((t) => t.fo?.status === 'complete').length, failed: count('failed') });
   }
 
@@ -613,7 +631,7 @@ function createApp({ config = loadConfig(), provider, fo, backend, githubVerifie
     const blocked = rejectForeign(req, url);
     if (blocked) return send(res, 403, { error: blocked });
     try {
-      // The schedule (GitHub Actions) calls this with CRON_SECRET; it does no cookie login.
+      // The schedule (Vercel Schedules, or GitHub Actions as a backup) calls this; it does no cookie login.
       if (url.pathname === '/api/cron') return await cron(req, res);
       if (authProblem) return send(res, 503, { error: authProblem });
       if (auth.enabled) {

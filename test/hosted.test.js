@@ -227,3 +227,35 @@ test('Blob backend: saves keep working when downloads report a different ETag th
     delete require.cache[require.resolve('../lib/sync')];
   }
 });
+
+test('hosted: a scheduled run hands over to the next one until Fo is finished, then stops', async () => {
+  const blob = fakeBlob();
+  const replies = [{ status: 'working', progress: 'Writing…' }, ...Array(12).fill({ status: 'working', progress: 'Still writing…' }), { status: 'complete', response: 'Done: here is the poem.' }];
+  const fo = fakeFo(() => replies);
+  const secret = 'a-long-enough-test-secret';
+  const config = { ...loadConfig({ WAJO_API_KEY: '', WAJO_BASE_URL: '', WAJO_PROTOCOL: 'openai' }), foDelayMs: 0, foTickMs: 15, foPollSeconds: 0, cronSecret: secret, appPassword: '', requireLogin: false, hostedRequestBudgetMs: 0, hostedCronBudgetMs: 40, maxChain: 50 };
+  const app = createApp({ config, fo, backend: blob });
+  let cronHits = 0; let chained = 0;
+  app.server.prependListener('request', (req) => { if (req.url === '/api/cron') { cronHits++; if (req.headers['x-chain-depth']) chained++; } });
+  await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
+  config.selfUrl = `http://127.0.0.1:${app.server.address().port}`;
+  try {
+    const add = await fetch(`${config.selfUrl}/api/tasks`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Write a poem about winter' }) });
+    const id = (await add.json()).tasks[0].id;
+    for (let i = 0; i < 100 && app.store.get(id)?.fo?.status !== 'scheduled'; i++) await wait(10);
+    await fetch(`${config.selfUrl}/api/cron`, { method: 'POST', headers: { Authorization: `Bearer ${secret}` } });
+    for (let i = 0; i < 300 && blob.doc.tasks.find((x) => x.id === id)?.fo?.status !== 'complete'; i++) await wait(20);
+    assert.equal(blob.doc.tasks.find((x) => x.id === id).fo.status, 'complete', 'finished with no page open, only the one schedule tick');
+    assert.ok(chained >= 1, 'it handed over to a fresh run');
+    await wait(300);
+    const settled = cronHits;
+    await wait(300);
+    assert.equal(cronHits, settled, 'stops handing over once nothing is left');
+    assert.equal(fo.asks.length, 1, 'never sent twice');
+  } finally { app.server.closeAllConnections?.(); await new Promise((r) => app.server.close(r)); }
+});
+
+test('config: a CRON_SECRET shorter than 16 characters is ignored', () => {
+  assert.equal(loadConfig({ CRON_SECRET: 'short' }).cronSecret, '');
+  assert.equal(loadConfig({ CRON_SECRET: 'x'.repeat(20) }).cronSecret, 'x'.repeat(20));
+});

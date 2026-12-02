@@ -61,7 +61,6 @@ There are 25 tests:
 ## Running on Vercel without your computer
 
 - **Tasks are saved** in a private Vercel Blob store (one JSON file), so they stay until you delete them or press Clear.
-- **Fo keeps working with no tab open.** A GitHub Actions schedule (`.github/workflows/keep-fo-working.yml`) calls `/api/cron` about every 10 minutes. Each run starts to-dos that are due, checks on the ones Fo is working on, and saves the results. While the app is open, it also does this on every visit.
-- **No shared secret.** GitHub signs a short-lived identity token for each run. The app accepts it only from this repo's `main` branch and that workflow (`CRON_GITHUB_REPOSITORY_ID` and `CRON_GITHUB_OWNER_ID` on Vercel).
-- **A to-do is never sent to Fo twice**, even when two runs overlap. A run first saves its claim on the task, and only the run whose claim was stored talks to Fo. Work that gets cut off by Vercel's time limit is resumed by asking Fo for its reply, never by sending the task again.
-- **Caveat:** GitHub's schedules are best effort and can run 5–15 minutes late. GitHub also pauses them after 60 days with no commits to the repo; re-enable it on the repo's Actions tab.
+- **Fo keeps working with no tab open.** Vercel Schedules (`schedules` in `vercel.json`) calls `/api/cron` every 15 minutes. Each run starts to-dos that are due, checks on the ones Fo is working on, and saves the results. While Fo still has work, each run immediately starts the next one, so nothing waits for the next tick (capped at about 2½ hours of back-to-back runs).
+- **Secret:** set `CRON_SECRET` on Vercel (16+ random characters, Production) and redeploy. Vercel sends it with every scheduled call, and the app rejects calls without it.
+- **Backup:** the GitHub Actions workflow (`.github/workflows/keep-fo-working.yml`) still calls `/api/cron`, using GitHub's signed identity token (`CRON_GITHUB_REPOSITORY_ID`, `CRON_GITHUB_OWNER_ID`). GitHub's timing is best effort.

@@ -1,5 +1,8 @@
 {
   "functions": {
     "server.js": { "includeFiles": "web/**", "maxDuration": 300 }
+  },
+  "schedules": {
+    "keep-fo-working": { "schedule": "*/15 * * * *", "path": "/api/cron" }
   }
 }
