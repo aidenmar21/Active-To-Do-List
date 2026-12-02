@@ -468,6 +468,8 @@ function createApp({ config = loadConfig(), provider, fo, backend, githubVerifie
     // The schedule only fires every 15 minutes (Vercel's free plan). While Fo still has something to start or
     // finish, hand straight over to a fresh run so work never sits waiting for the next tick.
     const depth = Math.max(0, parseInt(req.headers['x-chain-depth'], 10) || 0);
+    const from = depth ? `handover #${depth}` : /vercel-cron/i.test(req.headers['user-agent'] || '') ? 'Vercel schedule' : 'GitHub/manual';
+    console.log(`[cron] run (${from}): ${count('scheduled')} waiting to start, ${count('working')} with Fo`);
     if ((count('scheduled') || count('working')) && depth < (config.maxChain ?? MAX_CHAIN)) await chainNext(depth + 1);
     return send(res, 200, { ok: true, tasks: store.all().length, scheduled: count('scheduled'), working: count('working') + store.all().filter((t) => PENDING.includes(t.status)).length, waitingOnYou: count('awaiting_ok') + count('question'), finishedByFo: store.all().filter((t) => t.fo?.status === 'complete').length, failed: count('failed') });
   }
